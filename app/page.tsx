@@ -88,11 +88,21 @@ function getIncrement(exerciseName: string) {
   return bigLifts.some((lift) => name.includes(lift)) ? 5 : 2.5;
 }
 
-function getNextRecommendation(exercise: ExerciseEntry) {
+function getNextRecommendation(exercise: ExerciseEntry, previousCount: number) {
   const sets = Number(exercise.sets) || 0;
   const reps = Number(exercise.reps) || 0;
   const weight = Number(exercise.weight) || 0;
   const increment = getIncrement(exercise.name);
+
+  if (previousCount === 0) {
+    return {
+      sets,
+      reps,
+      weight,
+      change: "Repeat once",
+      label: "Build consistency first",
+    };
+  }
 
   if (reps >= 12) {
     return {
@@ -119,6 +129,27 @@ function getNextRecommendation(exercise: ExerciseEntry) {
     change: "+2 reps",
     label: "Build reps first",
   };
+}
+
+function getPreviousCount(
+  exercise: ExerciseEntry,
+  currentSessionId: string,
+  dayType: WorkoutDay,
+  sessions: WorkoutSession[]
+): number {
+  const name = exercise.name.toLowerCase().trim();
+  return sessions.filter(
+    (s) =>
+      s.id !== currentSessionId &&
+      s.dayType === dayType &&
+      s.exercises.some(
+        (e) =>
+          e.name.toLowerCase().trim() === name &&
+          e.sets === exercise.sets &&
+          e.reps === exercise.reps &&
+          e.weight === exercise.weight
+      )
+  ).length;
 }
 
 function getTotalSets(session: WorkoutSession) {
@@ -161,33 +192,7 @@ function getWeekLabel(dateString: string) {
 export default function Home() {
   const [activeView, setActiveView] = useState<View>("log");
   const [selectedDay, setSelectedDay] = useState<WorkoutDay>("Leg Day");
-  const [daysPerWeek, setDaysPerWeek] = useState(3);
-  const [exercises, setExercises] = useState<ExerciseEntry[]>([
-    {
-      id: makeId(),
-      name: "Barbell Back Squat",
-      sets: "3",
-      reps: "8",
-      weight: "135",
-      notes: "Felt strong",
-    },
-    {
-      id: makeId(),
-      name: "Romanian Deadlift",
-      sets: "3",
-      reps: "10",
-      weight: "65",
-      notes: "Hamstring stretch",
-    },
-    {
-      id: makeId(),
-      name: "Leg Press Machine",
-      sets: "3",
-      reps: "12",
-      weight: "140",
-      notes: "Controlled reps",
-    },
-  ]);
+  const [exercises, setExercises] = useState<ExerciseEntry[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null
@@ -201,6 +206,7 @@ export default function Home() {
     },
   ]);
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
 
   useEffect(() => {
     const saved = localStorage.getItem("liftlog-sessions");
@@ -257,15 +263,16 @@ export default function Home() {
       id: makeId(),
       date: new Date().toISOString(),
       dayType: selectedDay,
-      daysPerWeek,
+      daysPerWeek: 3,
       exercises: cleanedExercises,
     };
     setSessions((prev) => [session, ...prev]);
-    setSelectedSessionId(session.id);
-    setActiveView("dashboard");
+    setExercises([]);
+    setSavedToast(true);
+    setTimeout(() => setSavedToast(false), 3000);
   }
 
-  async function handleSendChat(e: React.FormEvent<HTMLFormElement>) {
+  async function handleSendChat(e: React.SyntheticEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!chatInput.trim()) return;
     const userMessage: ChatMessage = { role: "user", content: chatInput };
@@ -303,7 +310,7 @@ export default function Home() {
 
   return (
     <div className="flex min-h-screen justify-center bg-[#060D1A] md:items-center md:py-8">
-      <div className="flex h-screen w-full max-w-[430px] flex-col bg-[#0B1220] md:h-[780px] md:overflow-hidden md:rounded-[2.5rem] md:border md:border-[#374151] md:shadow-2xl">
+      <div className="relative flex h-screen w-full max-w-[430px] flex-col bg-[#0B1220] md:h-[780px] md:overflow-hidden md:rounded-[2.5rem] md:border md:border-[#374151] md:shadow-2xl">
         <AppHeader />
 
         {activeView === "coach" ? (
@@ -320,6 +327,7 @@ export default function Home() {
               {activeView === "dashboard" && (
                 <DashboardScreen
                   latestSession={latestSession}
+                  sessions={sessions}
                   setActiveView={setActiveView}
                 />
               )}
@@ -327,8 +335,6 @@ export default function Home() {
                 <LogWorkoutScreen
                   selectedDay={selectedDay}
                   setSelectedDay={setSelectedDay}
-                  daysPerWeek={daysPerWeek}
-                  setDaysPerWeek={setDaysPerWeek}
                   exercises={exercises}
                   updateExercise={updateExercise}
                   addExercise={addExercise}
@@ -350,8 +356,20 @@ export default function Home() {
                   setActiveView={setActiveView}
                 />
               )}
-              {activeView === "progress" && <ProgressScreen />}
+              {activeView === "progress" && (
+                <ProgressScreen
+                  latestSession={latestSession}
+                  sessions={sessions}
+                />
+              )}
             </div>
+          </div>
+        )}
+
+        {savedToast && (
+          <div className="absolute bottom-20 left-4 right-4 z-50 flex items-center gap-3 rounded-2xl border border-[#374151] bg-[#1A2535] px-4 py-3 shadow-xl">
+            <span className="text-green-400 text-base">✓</span>
+            <p className="text-sm font-semibold text-white">Workout saved to your history!</p>
           </div>
         )}
 
@@ -374,9 +392,11 @@ function AppHeader() {
 
 function DashboardScreen({
   latestSession,
+  sessions,
   setActiveView,
 }: {
   latestSession?: WorkoutSession;
+  sessions: WorkoutSession[];
   setActiveView: (view: View) => void;
 }) {
   return (
@@ -406,7 +426,7 @@ function DashboardScreen({
             Save a workout to see next-session recommendations.
           </p>
         ) : (
-          <RecommendationList session={latestSession} />
+          <RecommendationList session={latestSession} sessions={sessions} />
         )}
       </div>
 
@@ -426,8 +446,6 @@ function DashboardScreen({
 function LogWorkoutScreen({
   selectedDay,
   setSelectedDay,
-  daysPerWeek,
-  setDaysPerWeek,
   exercises,
   updateExercise,
   addExercise,
@@ -436,8 +454,6 @@ function LogWorkoutScreen({
 }: {
   selectedDay: WorkoutDay;
   setSelectedDay: (day: WorkoutDay) => void;
-  daysPerWeek: number;
-  setDaysPerWeek: (days: number) => void;
   exercises: ExerciseEntry[];
   updateExercise: (
     id: string,
@@ -450,26 +466,13 @@ function LogWorkoutScreen({
 }) {
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="font-bold">Log Workout</h2>
-        <select
-          value={daysPerWeek}
-          onChange={(e) => setDaysPerWeek(Number(e.target.value))}
-          className="rounded-xl border border-[#374151] bg-[#111827] px-3 py-2 text-sm text-white outline-none focus:border-[#F97316]"
-        >
-          {[1, 2, 3, 4, 5, 6].map((d) => (
-            <option key={d} value={d}>
-              {d} day{d > 1 ? "s" : ""}/week
-            </option>
-          ))}
-        </select>
-      </div>
+      <h2 className="font-bold">Log Workout</h2>
 
       <div>
         <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
           Workout Day
         </p>
-        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+        <div className="no-scrollbar flex gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {workoutDays.map((day) => (
             <button
               key={day}
@@ -496,59 +499,70 @@ function LogWorkoutScreen({
         </button>
       </div>
 
-      <div className="space-y-3">
-        {exercises.map((exercise, index) => (
-          <div
-            key={exercise.id}
-            className="rounded-2xl border border-[#374151] bg-[#1F2937] p-3"
-          >
-            <div className="mb-2.5 flex gap-2">
-              <input
-                value={exercise.name}
-                onChange={(e) =>
-                  updateExercise(exercise.id, "name", e.target.value)
-                }
-                placeholder={`Exercise ${index + 1}`}
-                className="w-full rounded-xl border border-[#374151] bg-[#111827] px-3 py-2.5 font-bold text-white outline-none focus:border-[#F97316]"
-              />
-              <button
-                onClick={() => removeExercise(exercise.id)}
-                className="rounded-xl border border-red-900/60 px-3 text-red-400 hover:bg-red-950/30"
-              >
-                ×
-              </button>
-            </div>
+      {exercises.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#374151] bg-[#1F2937] p-6 text-center">
+          <p className="font-semibold text-[#D1D5DB]">
+            No exercises added yet.
+          </p>
+          <p className="mt-1 text-sm text-[#9CA3AF]">
+            Tap + Add to start logging this workout.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {exercises.map((exercise, index) => (
+            <div
+              key={exercise.id}
+              className="rounded-2xl border border-[#374151] bg-[#1F2937] p-3"
+            >
+              <div className="mb-2.5 flex gap-2">
+                <input
+                  value={exercise.name}
+                  onChange={(e) =>
+                    updateExercise(exercise.id, "name", e.target.value)
+                  }
+                  placeholder={`Exercise ${index + 1}`}
+                  className="w-full rounded-xl border border-[#374151] bg-[#111827] px-3 py-2.5 font-bold text-white outline-none focus:border-[#F97316]"
+                />
+                <button
+                  onClick={() => removeExercise(exercise.id)}
+                  className="rounded-xl border border-red-900/60 px-3 text-red-400 hover:bg-red-950/30"
+                >
+                  ×
+                </button>
+              </div>
 
-            <div className="mb-2 grid grid-cols-3 gap-2">
+              <div className="mb-2 grid grid-cols-3 gap-2">
+                <InputField
+                  label="Sets"
+                  value={exercise.sets}
+                  onChange={(v) => updateExercise(exercise.id, "sets", v)}
+                  placeholder="3"
+                />
+                <InputField
+                  label="Reps"
+                  value={exercise.reps}
+                  onChange={(v) => updateExercise(exercise.id, "reps", v)}
+                  placeholder="8"
+                />
+                <InputField
+                  label="Weight"
+                  value={exercise.weight}
+                  onChange={(v) => updateExercise(exercise.id, "weight", v)}
+                  placeholder="135"
+                />
+              </div>
+
               <InputField
-                label="Sets"
-                value={exercise.sets}
-                onChange={(v) => updateExercise(exercise.id, "sets", v)}
-                placeholder="3"
-              />
-              <InputField
-                label="Reps"
-                value={exercise.reps}
-                onChange={(v) => updateExercise(exercise.id, "reps", v)}
-                placeholder="8"
-              />
-              <InputField
-                label="Weight"
-                value={exercise.weight}
-                onChange={(v) => updateExercise(exercise.id, "weight", v)}
-                placeholder="135"
+                label="Notes"
+                value={exercise.notes}
+                onChange={(v) => updateExercise(exercise.id, "notes", v)}
+                placeholder="Felt strong"
               />
             </div>
-
-            <InputField
-              label="Notes"
-              value={exercise.notes}
-              onChange={(v) => updateExercise(exercise.id, "notes", v)}
-              placeholder="Felt strong"
-            />
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       <button
         onClick={saveWorkout}
@@ -587,14 +601,9 @@ function HistoryScreen({
         <div className="space-y-5">
           {Object.entries(sessionsByWeek).map(([week, weekSessions]) => (
             <div key={week} className="space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
-                  {week}
-                </p>
-                <p className="text-xs font-bold text-green-400">
-                  {weekSessions.length} done
-                </p>
-              </div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
+                {week}
+              </p>
 
               {weekSessions.map((session) => (
                 <button
@@ -612,12 +621,9 @@ function HistoryScreen({
                       </p>
                       <p className="font-bold">{session.dayType}</p>
                     </div>
-                    <div className="text-right">
-                      <p className="text-xs text-[#9CA3AF]">
-                        {session.exercises.length} exercises
-                      </p>
-                      <p className="text-xs text-green-400">● Completed</p>
-                    </div>
+                    <p className="text-xs text-[#9CA3AF]">
+                      {session.exercises.length} exercises
+                    </p>
                   </div>
                 </button>
               ))}
@@ -662,15 +668,6 @@ function WorkoutDetailScreen({
         <p className="text-sm text-[#9CA3AF]">{formatDate(session.date)}</p>
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
-        <StatCard label="Exercises" value={session.exercises.length} />
-        <StatCard label="Total Sets" value={getTotalSets(session)} />
-        <StatCard
-          label="Volume"
-          value={getTotalVolume(session).toLocaleString()}
-        />
-      </div>
-
       <div className="space-y-3">
         {session.exercises.map((exercise) => (
           <div
@@ -706,56 +703,153 @@ function WorkoutDetailScreen({
   );
 }
 
-function ProgressScreen() {
+function ProgressScreen({
+  latestSession,
+  sessions,
+}: {
+  latestSession?: WorkoutSession;
+  sessions: WorkoutSession[];
+}) {
+  const [howOpen, setHowOpen] = useState(false);
+  const [exOpen, setExOpen] = useState(false);
+
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="font-bold">Progressive Overload</h2>
-        <p className="mt-1 text-sm text-[#9CA3AF]">
-          LiftLog checks your last workout and suggests whether to add reps, add
-          weight, or reset reps after a weight jump.
+        <h2 className="font-bold">Progress</h2>
+        <p className="mt-0.5 text-sm text-[#9CA3AF]">
+          Your next steps based on your latest workout.
         </p>
       </div>
 
-      <div className="space-y-3">
-        <RuleCard
-          title="Add Reps"
-          text="Below the top of your rep range? Build reps first."
+      {!latestSession ? (
+        <EmptyState
+          eyebrow="Progress"
+          title="No workouts yet"
+          text="Log a workout to see your next-session recommendations here."
+          button="Log Workout"
+          onClick={() => {}}
         />
-        <RuleCard
-          title="Add Weight"
-          text="Hit the top of your rep range? Increase the load."
-        />
-        <RuleCard
-          title="Reset Reps"
-          text="After increasing weight, reset reps lower to keep progress realistic."
-        />
-      </div>
+      ) : (
+        <>
+          <div className="rounded-2xl border border-[#374151] bg-[#1F2937] px-4 py-3">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
+              Latest Workout
+            </p>
+            <p className="mt-0.5 font-bold">{latestSession.dayType}</p>
+            <p className="text-xs text-[#6B7280]">
+              {formatDate(latestSession.date)}
+            </p>
+          </div>
 
-      <div className="rounded-2xl border border-[#374151] bg-[#1F2937] p-4">
-        <h3 className="mb-3 font-bold">Example: Barbell Back Squat</h3>
-        <div className="space-y-2">
-          {[
-            ["3x8 @ 135 lbs", "Room to grow", "3x10 @ 135 lbs", "+2 reps"],
-            ["3x11 @ 135 lbs", "Close to top", "3x12 @ 135 lbs", "+1 rep"],
-            ["3x12 @ 135 lbs", "Top range", "3x8 @ 140 lbs", "+5 lbs"],
-          ].map(([last, status, next, change]) => (
-            <div
-              key={last}
-              className="rounded-xl border border-[#374151] bg-[#111827] p-3 text-sm"
-            >
-              <div className="mb-1 flex items-center justify-between">
-                <span className="text-[#9CA3AF]">{last}</span>
-                <span className="text-xs text-[#6B7280]">{status}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-[#F97316]">{next}</span>
-                <span className="text-xs text-[#FDBA74]">{change}</span>
-              </div>
+          <div>
+            <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
+              Next Recommendations
+            </p>
+            <div className="space-y-2">
+              {latestSession.exercises.map((exercise) => {
+                const previousCount = getPreviousCount(
+                  exercise,
+                  latestSession.id,
+                  latestSession.dayType,
+                  sessions
+                );
+                const next = getNextRecommendation(exercise, previousCount);
+                return (
+                  <div
+                    key={exercise.id}
+                    className="rounded-2xl border border-[#374151] bg-[#1F2937] p-3.5"
+                  >
+                    <p className="mb-2 font-bold">{exercise.name}</p>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs text-[#9CA3AF]">Last</p>
+                        <p className="text-sm">
+                          {exercise.sets}x{exercise.reps} @{" "}
+                          {exercise.weight} lbs
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-[#9CA3AF]">Next</p>
+                        <p className="text-sm font-black text-[#F97316]">
+                          {next.sets}x{next.reps} @ {next.weight} lbs
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between border-t border-[#374151] pt-2">
+                      <span className="text-xs text-[#FDBA74]">
+                        {next.change}
+                      </span>
+                      <span className="text-xs text-[#6B7280]">
+                        {next.label}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          </div>
+        </>
+      )}
+
+      <button
+        onClick={() => setHowOpen((o) => !o)}
+        className="flex w-full items-center justify-between rounded-2xl border border-[#374151] bg-[#1F2937] px-4 py-3 text-left"
+      >
+        <span className="text-sm font-bold">How LiftLog Decides</span>
+        <span className="text-sm text-[#F97316]">{howOpen ? "−" : "+"}</span>
+      </button>
+      {howOpen && (
+        <div className="-mt-2 rounded-b-2xl border border-t-0 border-[#374151] bg-[#111827] px-4 pb-4 pt-3">
+          <ul className="space-y-2 text-sm text-[#D1D5DB]">
+            <li>
+              <span className="font-bold text-white">Below 10 reps</span> —
+              add 2 reps next session.
+            </li>
+            <li>
+              <span className="font-bold text-white">10–11 reps</span> — add
+              1 rep next session.
+            </li>
+            <li>
+              <span className="font-bold text-white">12+ reps</span> — add
+              weight and reset reps to 8.
+            </li>
+          </ul>
         </div>
-      </div>
+      )}
+
+      <button
+        onClick={() => setExOpen((o) => !o)}
+        className="flex w-full items-center justify-between rounded-2xl border border-[#374151] bg-[#1F2937] px-4 py-3 text-left"
+      >
+        <span className="text-sm font-bold">Example Timeline</span>
+        <span className="text-sm text-[#F97316]">{exOpen ? "−" : "+"}</span>
+      </button>
+      {exOpen && (
+        <div className="-mt-2 rounded-b-2xl border border-t-0 border-[#374151] bg-[#111827] px-4 pb-4 pt-3">
+          <div className="space-y-2">
+            {[
+              ["Week 1", "3x8 @ 135 lbs", ""],
+              ["Week 2", "3x10 @ 135 lbs", "+2 reps"],
+              ["Week 3", "3x12 @ 135 lbs", "+1 rep"],
+              ["Week 4", "3x8 @ 140 lbs", "+5 lbs"],
+            ].map(([week, set, change]) => (
+              <div
+                key={week}
+                className="flex items-center justify-between text-sm"
+              >
+                <span className="text-[#9CA3AF]">{week}</span>
+                <span className="font-semibold">{set}</span>
+                {change ? (
+                  <span className="text-xs text-[#FDBA74]">{change}</span>
+                ) : (
+                  <span className="text-xs text-[#374151]">—</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -770,7 +864,7 @@ function CoachScreen({
   chatMessages: ChatMessage[];
   chatInput: string;
   setChatInput: (value: string) => void;
-  handleSendChat: (e: React.FormEvent<HTMLFormElement>) => void;
+  handleSendChat: (e: React.SyntheticEvent<HTMLFormElement>) => void;
   isChatLoading: boolean;
 }) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -858,11 +952,23 @@ function LatestWorkoutCard({ session }: { session?: WorkoutSession }) {
   );
 }
 
-function RecommendationList({ session }: { session: WorkoutSession }) {
+function RecommendationList({
+  session,
+  sessions,
+}: {
+  session: WorkoutSession;
+  sessions: WorkoutSession[];
+}) {
   return (
     <div className="space-y-2">
       {session.exercises.map((exercise) => {
-        const next = getNextRecommendation(exercise);
+        const previousCount = getPreviousCount(
+          exercise,
+          session.id,
+          session.dayType,
+          sessions
+        );
+        const next = getNextRecommendation(exercise, previousCount);
         return (
           <div
             key={exercise.id}
@@ -935,17 +1041,6 @@ function StatCard({
   );
 }
 
-function RuleCard({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="rounded-2xl border border-[#374151] bg-[#1F2937] p-4">
-      <div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-[#F97316] font-black text-white">
-        +
-      </div>
-      <h3 className="mb-1 font-bold">{title}</h3>
-      <p className="text-sm text-[#9CA3AF]">{text}</p>
-    </div>
-  );
-}
 
 function InputField({
   label,
